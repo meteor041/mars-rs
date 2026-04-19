@@ -1,5 +1,7 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use mars_protocol::{DiagnosticSeverity, DiagnosticSummary};
@@ -1572,26 +1574,30 @@ fn resolve_local_numeric_labels(
     mut lines: Vec<TokenLine>,
     diagnostics: &mut Vec<DiagnosticSummary>,
 ) -> Vec<TokenLine> {
-    let mut definitions: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut definitions: HashMap<(u64, String), Vec<(usize, String)>> = HashMap::new();
 
     for (line_index, line) in lines.iter_mut().enumerate() {
-        let line_number = line.line_number;
+        let scope = local_numeric_scope(&line.file);
         if let Some((number, token)) = numeric_label_definition(line) {
-            let generated = format!("__local_{}_{}", number, line_number);
+            let generated = format!("__local_{}_{}_{}", scope, number, line_index);
             token.kind = TokenKind::Identifier;
             token.lexeme = generated.clone();
-            definitions.entry(number).or_default().push((line_index, generated));
+            definitions
+                .entry((scope, number))
+                .or_default()
+                .push((line_index, generated));
         }
     }
 
     for (line_index, line) in lines.iter_mut().enumerate() {
+        let scope = local_numeric_scope(&line.file);
         for token in &mut line.tokens {
             if token.kind != TokenKind::LocalLabelRef {
                 continue;
             }
             let number = token.lexeme[..token.lexeme.len() - 1].to_string();
             let direction = token.lexeme.chars().last().unwrap_or('f');
-            let candidates = definitions.get(&number);
+            let candidates = definitions.get(&(scope, number));
             let resolved = match (direction, candidates) {
                 ('f', Some(entries)) => entries
                     .iter()
@@ -1623,6 +1629,12 @@ fn resolve_local_numeric_labels(
     }
 
     lines
+}
+
+fn local_numeric_scope(file: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    file.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn numeric_label_definition(line: &mut TokenLine) -> Option<(String, &mut Token)> {

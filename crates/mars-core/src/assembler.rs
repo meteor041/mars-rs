@@ -37,7 +37,7 @@ impl Assembler {
     }
 
     pub fn assemble_path(&self, path: impl AsRef<Path>) -> MarsResult<AssemblyReport> {
-        let source = SourceProgram::read(path)?;
+        let source = SourceProgram::read_entry(path)?;
         Ok(self.assemble_source(source))
     }
 
@@ -1850,6 +1850,7 @@ fn error_at(file: &PathBuf, line: u32, message: String) -> DiagnosticSummary {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use crate::pseudo_ops::PseudoOpTable;
@@ -1876,6 +1877,15 @@ mod tests {
         PseudoOpTable::parse(&lines.join("\n"), PathBuf::from("PseudoOps.txt")).unwrap()
     }
 
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir()
+            .join("mars_rust_assembler_tests")
+            .join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
     fn li_la_table() -> PseudoOpTable {
         pseudo_table(&[
             "li $t1,-100\taddiu RG1, $0, VL2\t# li signed",
@@ -1894,7 +1904,7 @@ mod tests {
             "syscall",
         ]));
 
-        assert!(report.diagnostics.is_empty());
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         assert_eq!(report.binary_statement_count(), 3);
         assert_eq!(report.encoded_statements[0].address, DEFAULT_TEXT_BASE);
         assert_eq!(report.encoded_statements[0].words, vec![0x2008_0001]);
@@ -1912,7 +1922,7 @@ mod tests {
             "li $t0, value",
         ]));
 
-        assert!(report.diagnostics.is_empty());
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         assert_eq!(report.binary_statement_count(), 2);
         assert_eq!(report.encoded_statements[0].address, DEFAULT_TEXT_BASE);
         assert_eq!(report.encoded_statements[0].words, vec![0x3c01_1001, 0x3428_0000]);
@@ -1962,6 +1972,64 @@ mod tests {
         assert_eq!(report.encoded_statements[0].words, vec![0x2508_0001]);
         assert_eq!(report.encoded_statements[1].words, vec![0x3529_0007]);
         assert_eq!(report.encoded_statements[2].words, vec![0x2d4a_ffff]);
+    }
+
+    #[test]
+    fn assembles_project_entry_with_shared_sibling_includes() {
+        let root = temp_test_dir("project-entry");
+        let header = root.join("common.h");
+        let start = root.join("start.S");
+        let worker = root.join("n1_worker.S");
+        let helper = root.join("n2_helper.S");
+
+        fs::write(&header, "shared_error:\n  nop\n").unwrap();
+        fs::write(&start, "jal worker\nnop\njal helper\nnop\n").unwrap();
+        fs::write(
+            &worker,
+            "#include \"common.h\"\nworker:\n  beq $zero, $zero, shared_error\n  nop\n",
+        )
+        .unwrap();
+        fs::write(
+            &helper,
+            "#include \"common.h\"\nhelper:\n  beq $zero, $zero, shared_error\n  nop\n",
+        )
+        .unwrap();
+
+        let report = Assembler::default().assemble_path(&start).unwrap();
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(report
+            .encoded_statements
+            .iter()
+            .any(|statement| statement.file == worker));
+        assert!(report
+            .encoded_statements
+            .iter()
+            .any(|statement| statement.file == helper));
+    }
+
+    #[test]
+    fn keeps_local_numeric_labels_scoped_per_project_file() {
+        let root = temp_test_dir("project-local-labels");
+        let start = root.join("start.S");
+        let worker = root.join("n1_worker.S");
+        let helper = root.join("n2_helper.S");
+
+        fs::write(&start, "jal worker\nnop\njal helper\nnop\n").unwrap();
+        fs::write(
+            &worker,
+            "worker:\n1: addiu $t0, $t0, 1\nbne $t0, $zero, 1b\nnop\njr $ra\nnop\n",
+        )
+        .unwrap();
+        fs::write(
+            &helper,
+            "helper:\n1: addiu $t1, $t1, 1\nbne $t1, $zero, 1b\nnop\njr $ra\nnop\n",
+        )
+        .unwrap();
+
+        let report = Assembler::default().assemble_path(&start).unwrap();
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     }
 
     #[test]
