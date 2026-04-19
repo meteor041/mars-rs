@@ -350,6 +350,15 @@ impl CursorState {
         }
     }
 
+    fn section_base(self) -> u32 {
+        match self.section {
+            Section::Text => DEFAULT_TEXT_BASE,
+            Section::Data => DEFAULT_DATA_BASE,
+            Section::KernelText => DEFAULT_KERNEL_TEXT_BASE,
+            Section::KernelData => DEFAULT_KERNEL_DATA_BASE,
+        }
+    }
+
     fn set_current_address(&mut self, value: u32) {
         match self.section {
             Section::Text => self.text = value,
@@ -455,6 +464,7 @@ fn first_pass_directive(
         ".ascii" => reserve_string_data(statement, state, diagnostics, false),
         ".asciiz" => reserve_string_data(statement, state, diagnostics, true),
         ".align" => apply_align(statement, state, diagnostics),
+        ".org" => apply_org(statement, state, diagnostics),
         ".globl" | ".extern" | ".set" | ".eqv" | ".include" | ".abicalls" | ".ent" | ".end" | ".frame" => {}
         _ => diagnostics.push(error_at(
             &statement.summary.file,
@@ -604,6 +614,42 @@ fn apply_align(
     let boundary = 1_u32.checked_shl(alignment as u32).unwrap_or(1);
     let aligned = align_up(state.current_address(), boundary);
     state.set_current_address(aligned);
+}
+
+fn apply_org(
+    statement: &mut ParsedStatement,
+    state: &mut CursorState,
+    diagnostics: &mut Vec<DiagnosticSummary>,
+) {
+    let Some(origin) = statement
+        .operands
+        .first()
+        .and_then(|token| parse_token_i32(token, &BTreeMap::new()))
+    else {
+        diagnostics.push(error_at(
+            &statement.summary.file,
+            statement.summary.line,
+            ".org requires an integer operand".to_string(),
+        ));
+        return;
+    };
+
+    if origin < 0 {
+        diagnostics.push(error_at(
+            &statement.summary.file,
+            statement.summary.line,
+            ".org does not accept negative addresses".to_string(),
+        ));
+        return;
+    }
+
+    let origin = origin as u32;
+    let target = if origin < state.section_base() {
+        state.section_base().wrapping_add(origin)
+    } else {
+        origin
+    };
+    state.set_current_address(target);
 }
 
 fn statement_source_tokens(statement: &ParsedStatement) -> Vec<Token> {
@@ -877,27 +923,27 @@ fn encode_basic_statement(
 
     match operator {
         "addi" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_signed_16(imm, "addi immediate out of 16-bit signed range")?;
             Ok(vec![encode_i_type(0x08, rs, rt, imm)])
         }
         "addiu" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_signed_16(imm, "addiu immediate out of 16-bit signed range")?;
             Ok(vec![encode_i_type(0x09, rs, rt, imm)])
         }
         "andi" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_unsigned_16(imm, "andi immediate out of 16-bit unsigned range")?;
             Ok(vec![encode_i_type(0x0c, rs, rt, imm)])
         }
         "ori" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_unsigned_16(imm, "ori immediate out of 16-bit unsigned range")?;
             Ok(vec![encode_i_type(0x0d, rs, rt, imm)])
         }
         "xori" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_unsigned_16(imm, "xori immediate out of 16-bit unsigned range")?;
             Ok(vec![encode_i_type(0x0e, rs, rt, imm)])
         }
@@ -907,13 +953,13 @@ fn encode_basic_statement(
             Ok(vec![encode_i_type(0x0f, 0, rt, imm)])
         }
         "slti" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "slti immediate out of 16-bit signed range")?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
+            ensure_16_field(imm, "slti immediate out of 16-bit range")?;
             Ok(vec![encode_i_type(0x0a, rs, rt, imm)])
         }
         "sltiu" => {
-            let (rt, rs, imm) = parse_rt_rs_imm(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sltiu immediate out of 16-bit signed range")?;
+            let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
+            ensure_16_field(imm, "sltiu immediate out of 16-bit range")?;
             Ok(vec![encode_i_type(0x0b, rs, rt, imm)])
         }
         "add" => {
@@ -1098,6 +1144,26 @@ fn encode_basic_statement(
             let (rt, fs) = parse_cop1_move_operands(&statement.operands, "mtc1 expects rt, fs")?;
             Ok(vec![encode_cop1_type(0x04, rt, fs)])
         }
+        "lwc1" => {
+            let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
+            ensure_signed_16(imm, "lwc1 offset out of 16-bit signed range")?;
+            Ok(vec![encode_i_type(0x31, base, rt, imm)])
+        }
+        "swc1" => {
+            let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
+            ensure_signed_16(imm, "swc1 offset out of 16-bit signed range")?;
+            Ok(vec![encode_i_type(0x39, base, rt, imm)])
+        }
+        "ldc1" => {
+            let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
+            ensure_signed_16(imm, "ldc1 offset out of 16-bit signed range")?;
+            Ok(vec![encode_i_type(0x35, base, rt, imm)])
+        }
+        "sdc1" => {
+            let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
+            ensure_signed_16(imm, "sdc1 offset out of 16-bit signed range")?;
+            Ok(vec![encode_i_type(0x3d, base, rt, imm)])
+        }
         "pref" => {
             let (hint, base, imm) = parse_pref_operands(&statement.operands, symbols)?;
             ensure_unsigned_16(hint as i32, "pref hint out of range")?;
@@ -1195,6 +1261,9 @@ fn encode_basic_statement(
             let msb = pos + size.saturating_sub(1);
             Ok(vec![encode_special3_ext(rs, rt, msb, pos, 0x04)])
         }
+        "eret" => Ok(vec![0x4200_0018]),
+        "tlbwi" => Ok(vec![0x4200_0002]),
+        "tlbwr" => Ok(vec![0x4200_0006]),
         _ => Err(format!("instruction {operator} is not implemented yet")),
     }
 }
@@ -1265,6 +1334,21 @@ fn parse_rt_rs_imm(
     let imm = parse_token_i32(&operands[2], symbols)
         .ok_or_else(|| "immediate could not be resolved".to_string())?;
     Ok((rt, rs, imm))
+}
+
+fn parse_rt_rs_imm_allow_self(
+    operands: &[Token],
+    symbols: &BTreeMap<String, u32>,
+) -> Result<(u8, u8, i32), String> {
+    match operands.len() {
+        2 => {
+            let rt = parse_register(&operands[0])?;
+            let imm = parse_token_i32(&operands[1], symbols)
+                .ok_or_else(|| "immediate could not be resolved".to_string())?;
+            Ok((rt, rt, imm))
+        }
+        _ => parse_rt_rs_imm(operands, symbols),
+    }
 }
 
 fn parse_rt_imm(operands: &[Token], symbols: &BTreeMap<String, u32>) -> Result<(u8, i32), String> {
@@ -1558,6 +1642,14 @@ fn ensure_unsigned_16(value: i32, message: &str) -> Result<(), String> {
     }
 }
 
+fn ensure_16_field(value: i32, message: &str) -> Result<(), String> {
+    if (-32_768..=65_535).contains(&value) {
+        Ok(())
+    } else {
+        Err(message.to_string())
+    }
+}
+
 fn register_name_to_number(name: &str) -> Option<u8> {
     Some(match name {
         "$zero" | "zero" => 0,
@@ -1839,6 +1931,37 @@ mod tests {
         assert!(report.diagnostics.is_empty());
         assert_eq!(report.binary_statement_count(), 2);
         assert_eq!(report.encoded_statements[1].words, vec![0x1500_ffff]);
+    }
+
+    #[test]
+    fn applies_org_relative_to_section_base() {
+        let report = Assembler::default().assemble_source(program(&[
+            "j target",
+            "nop",
+            ".org 0x20",
+            "target: nop",
+        ]));
+
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.binary_statement_count(), 3);
+        assert_eq!(report.encoded_statements[0].address, DEFAULT_TEXT_BASE);
+        assert_eq!(report.encoded_statements[0].words, vec![0x0810_0008]);
+        assert_eq!(report.encoded_statements[2].address, DEFAULT_TEXT_BASE + 0x20);
+    }
+
+    #[test]
+    fn allows_two_operand_immediate_shorthand() {
+        let report = Assembler::default().assemble_source(program(&[
+            "addiu t0, 1",
+            "ori t1, 7",
+            "sltiu t2, 0xffff",
+        ]));
+
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.binary_statement_count(), 3);
+        assert_eq!(report.encoded_statements[0].words, vec![0x2508_0001]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x3529_0007]);
+        assert_eq!(report.encoded_statements[2].words, vec![0x2d4a_ffff]);
     }
 
     #[test]

@@ -36,6 +36,7 @@ enum CppMacro {
     },
     FunctionLike {
         params: Vec<String>,
+        variadic: bool,
         body: String,
     },
 }
@@ -1065,11 +1066,18 @@ fn parse_cpp_define(line: &str) -> Option<(String, CppMacro)> {
                 .split(',')
                 .map(str::trim)
                 .filter(|param| !param.is_empty())
-                .map(ToOwned::to_owned)
+                .map(|param| {
+                    if param == "..." {
+                        "__VA_ARGS__".to_string()
+                    } else {
+                        param.to_string()
+                    }
+                })
                 .collect::<Vec<_>>();
+            let variadic = params.last().is_some_and(|param| param == "__VA_ARGS__");
             return Some((
                 name_candidate.to_string(),
-                CppMacro::FunctionLike { params, body },
+                CppMacro::FunctionLike { params, variadic, body },
             ));
         }
     }
@@ -1135,17 +1143,43 @@ fn expand_function_macros(line: &str, macros: &HashMap<String, CppMacro>) -> Str
     loop {
         let mut changed = false;
         for (name, macro_def) in macros {
-            let CppMacro::FunctionLike { params, body } = macro_def else {
+            let CppMacro::FunctionLike {
+                params,
+                variadic,
+                body,
+            } = macro_def
+            else {
                 continue;
             };
             if let Some((start, end, args)) = find_macro_invocation(&result, name) {
+                let required = if *variadic {
+                    params.len().saturating_sub(1)
+                } else {
+                    params.len()
+                };
+                if args.len() < required {
+                    continue;
+                }
                 let expanded_args = args
                     .into_iter()
                     .map(|arg| expand_cpp_macros(arg.trim(), macros))
                     .collect::<Vec<_>>();
                 let mut substituted = body.clone();
-                for (param, arg) in params.iter().zip(expanded_args.iter()) {
+                for (param, arg) in params.iter().take(required).zip(expanded_args.iter()) {
                     substituted = replace_identifier_occurrences(&substituted, param, arg);
+                }
+                if *variadic {
+                    let tail = if expanded_args.len() > required {
+                        expanded_args[required..].join(", ")
+                    } else {
+                        String::new()
+                    };
+                    substituted =
+                        replace_identifier_occurrences(&substituted, "__VA_ARGS__", &tail);
+                    if tail.is_empty() {
+                        substituted = substituted.replace(", ##__VA_ARGS__", "");
+                        substituted = substituted.replace("##__VA_ARGS__", "");
+                    }
                 }
                 substituted = apply_token_paste(&substituted);
                 result = format!("{}{}{}", &result[..start], substituted, &result[end..]);

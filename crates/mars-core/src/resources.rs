@@ -17,11 +17,10 @@ pub struct MarsResourceManifest {
 impl MarsResourceManifest {
     pub fn discover_from(workspace_root: impl AsRef<Path>) -> MarsResult<Self> {
         let workspace_root = workspace_root.as_ref().to_path_buf();
-        let mars_root = workspace_root.join("MARS");
-
-        if !mars_root.is_dir() {
-            return Err(MarsError::WorkspaceMissingMarsRoot { workspace_root });
-        }
+        let mars_root = find_mars_root(&workspace_root)
+            .ok_or_else(|| MarsError::WorkspaceMissingMarsRoot {
+                workspace_root: workspace_root.clone(),
+            })?;
 
         let manifest = Self {
             workspace_root,
@@ -61,6 +60,14 @@ impl MarsResourceManifest {
     }
 }
 
+fn find_mars_root(workspace_root: &Path) -> Option<PathBuf> {
+    let candidates = [
+        workspace_root.join("MARS"),
+        workspace_root.join("reference").join("MARS"),
+    ];
+    candidates.into_iter().find(|path| path.is_dir())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceCheck {
     pub name: String,
@@ -78,4 +85,3 @@ impl ResourceCheck {
         }
     }
 }
-
