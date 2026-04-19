@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use mars_protocol::{
@@ -19,7 +19,7 @@ const DEFAULT_KERNEL_DATA_BASE: u32 = 0x9000_0000;
 #[derive(Debug, Clone, Default)]
 pub struct Assembler {
     tokenizer: Tokenizer,
-    pseudo_ops: PseudoOpTable,
+    compiled_pseudo_ops: HashMap<String, Vec<CompiledPseudoOp>>,
 }
 
 #[derive(Debug, Clone)]
@@ -30,9 +30,11 @@ struct CompiledPseudoOp {
 
 impl Assembler {
     pub fn with_pseudo_ops(pseudo_ops: PseudoOpTable) -> Self {
+        let tokenizer = Tokenizer;
+        let compiled_pseudo_ops = compile_pseudo_op_specs(&tokenizer, &pseudo_ops);
         Self {
-            tokenizer: Tokenizer,
-            pseudo_ops,
+            tokenizer,
+            compiled_pseudo_ops,
         }
     }
 
@@ -208,8 +210,17 @@ impl Assembler {
 
         let mut expanded = Vec::new();
         for (index, template) in templates.into_iter().enumerate() {
-            let expanded_line =
-                substitute_template(&template, &context_tokens, statement, symbols)?;
+            let current_address = statement
+                .address
+                .map(|address| address.wrapping_add(index as u32 * 4))
+                .unwrap_or(DEFAULT_TEXT_BASE);
+            let expanded_line = substitute_template(
+                &template,
+                &context_tokens,
+                statement,
+                symbols,
+                current_address,
+            )?;
             let token_line = self.tokenize_virtual_line(
                 &expanded_line,
                 statement.summary.file.clone(),
@@ -233,21 +244,13 @@ impl Assembler {
         let operator = statement.head.as_deref()?;
         let source_tokens = statement_source_tokens(statement);
 
-        self.pseudo_ops
-            .entries_for_operator(operator)
+        self.compiled_pseudo_ops
+            .get(&operator.to_ascii_lowercase())?
+            .iter()
             .filter_map(|spec| {
-                let compiled = self.compile_pseudo_spec(spec);
-                matches_pseudo_spec(&compiled, &source_tokens, symbols).then_some(compiled)
+                matches_pseudo_spec(spec, &source_tokens, symbols).then_some(spec.clone())
             })
             .next()
-    }
-
-    fn compile_pseudo_spec(&self, spec: &PseudoOpSpec) -> CompiledPseudoOp {
-        let token_line = self.tokenize_virtual_line(&spec.syntax, PathBuf::from("<pseudo-op>"), 0);
-        CompiledPseudoOp {
-            spec: spec.clone(),
-            syntax_tokens: token_line.tokens,
-        }
     }
 
     fn tokenize_virtual_line(&self, source: &str, file: PathBuf, line_number: u32) -> TokenLine {
@@ -464,6 +467,7 @@ fn first_pass_directive(
         ".ascii" => reserve_string_data(statement, state, diagnostics, false),
         ".asciiz" => reserve_string_data(statement, state, diagnostics, true),
         ".align" => apply_align(statement, state, diagnostics),
+        ".balign" | ".balignl" => apply_balign(statement, state, diagnostics),
         ".org" => apply_org(statement, state, diagnostics),
         ".globl" | ".extern" | ".set" | ".eqv" | ".include" | ".abicalls" | ".ent" | ".end" | ".frame" => {}
         _ => diagnostics.push(error_at(
@@ -505,7 +509,7 @@ fn reserve_numeric_data(
     diagnostics: &mut Vec<DiagnosticSummary>,
     width: u32,
 ) {
-    if !state.section.is_data() {
+    if !state.section.is_data() && !state.section.is_text() {
         diagnostics.push(error_at(
             &statement.summary.file,
             statement.summary.line,
@@ -616,6 +620,31 @@ fn apply_align(
     state.set_current_address(aligned);
 }
 
+fn apply_balign(
+    statement: &mut ParsedStatement,
+    state: &mut CursorState,
+    diagnostics: &mut Vec<DiagnosticSummary>,
+) {
+    let Some(boundary) = statement
+        .operands
+        .first()
+        .and_then(|token| parse_token_i32(token, &BTreeMap::new()))
+    else {
+        diagnostics.push(error_at(
+            &statement.summary.file,
+            statement.summary.line,
+            ".balign requires an integer operand".to_string(),
+        ));
+        return;
+    };
+
+    if boundary <= 1 {
+        return;
+    }
+
+    state.set_current_address(align_up(state.current_address(), boundary as u32));
+}
+
 fn apply_org(
     statement: &mut ParsedStatement,
     state: &mut CursorState,
@@ -690,6 +719,41 @@ fn matches_pseudo_spec(
         .all(|(pattern, actual)| token_matches_pattern(pattern, actual, symbols))
 }
 
+fn compile_pseudo_op_specs(
+    tokenizer: &Tokenizer,
+    pseudo_ops: &PseudoOpTable,
+) -> HashMap<String, Vec<CompiledPseudoOp>> {
+    let mut compiled = HashMap::<String, Vec<CompiledPseudoOp>>::new();
+
+    for spec in &pseudo_ops.entries {
+        let token_line = tokenize_virtual_line(tokenizer, &spec.syntax, PathBuf::from("<pseudo-op>"), 0);
+        compiled
+            .entry(spec.operator.to_ascii_lowercase())
+            .or_default()
+            .push(CompiledPseudoOp {
+                spec: spec.clone(),
+                syntax_tokens: token_line.tokens,
+            });
+    }
+
+    compiled
+}
+
+fn tokenize_virtual_line(
+    tokenizer: &Tokenizer,
+    source: &str,
+    file: PathBuf,
+    line_number: u32,
+) -> TokenLine {
+    let line = SourceLine {
+        file,
+        line_number,
+        text: source.to_string(),
+    };
+    let mut diagnostics = Vec::new();
+    tokenizer.tokenize_line(&line, &mut diagnostics)
+}
+
 fn token_matches_pattern(
     pattern: &Token,
     actual: &Token,
@@ -718,15 +782,30 @@ fn select_pseudo_templates(
     statement: &ParsedStatement,
     symbols: &BTreeMap<String, u32>,
 ) -> Vec<String> {
+    let templates = spec
+        .templates
+        .iter()
+        .filter(|template| template.as_str() != "DBNOP")
+        .cloned()
+        .collect::<Vec<_>>();
+
     let Some(compact_index) = spec.templates.iter().position(|template| template == "COMPACT") else {
-        return spec.templates.clone();
+        return templates;
     };
 
     let compact_ok = should_use_compact_template(statement, symbols);
     if compact_ok {
-        spec.templates[compact_index + 1..].to_vec()
+        spec.templates[compact_index + 1..]
+            .iter()
+            .filter(|template| template.as_str() != "DBNOP")
+            .cloned()
+            .collect()
     } else {
-        spec.templates[..compact_index].to_vec()
+        spec.templates[..compact_index]
+            .iter()
+            .filter(|template| template.as_str() != "DBNOP")
+            .cloned()
+            .collect()
     }
 }
 
@@ -749,6 +828,7 @@ fn substitute_template(
     context_tokens: &[Token],
     statement: &ParsedStatement,
     symbols: &BTreeMap<String, u32>,
+    current_address: u32,
 ) -> Option<String> {
     let tokenizer = Tokenizer;
     let template_line = tokenizer.tokenize_line(
@@ -762,7 +842,12 @@ fn substitute_template(
 
     let mut parts = Vec::new();
     for token in template_line.tokens {
-        parts.push(substitute_template_token(&token.lexeme, context_tokens, symbols)?);
+        parts.push(substitute_template_token(
+            &token.lexeme,
+            context_tokens,
+            symbols,
+            current_address,
+        )?);
     }
     Some(parts.join(" "))
 }
@@ -771,9 +856,14 @@ fn substitute_template_token(
     template_token: &str,
     context_tokens: &[Token],
     symbols: &BTreeMap<String, u32>,
+    current_address: u32,
 ) -> Option<String> {
     if let Some(index) = template_token.strip_prefix("RG").and_then(|value| value.parse::<usize>().ok()) {
         return context_tokens.get(index).map(|token| token.lexeme.clone());
+    }
+
+    if let Some(target) = resolve_broff_target(template_token, current_address) {
+        return Some(target.to_string());
     }
 
     if let Some((index, add, unsigned)) = parse_indexed_placeholder(template_token, "VL") {
@@ -893,6 +983,12 @@ fn parse_indexed_placeholder(token: &str, prefix: &str) -> Option<(usize, i32, b
 
 fn parse_constant_suffix(token: &str, prefix: &str) -> Option<i32> {
     token.strip_prefix(prefix)?.parse::<i32>().ok()
+}
+
+fn resolve_broff_target(token: &str, current_address: u32) -> Option<u32> {
+    let digits = token.strip_prefix("BROFF")?;
+    let words = digits.chars().next()?.to_digit(10)?;
+    Some(current_address.wrapping_add(4 + words * 4))
 }
 
 fn low16_unsigned(value: i32) -> u32 {
@@ -1083,6 +1179,21 @@ fn encode_basic_statement(
             Ok(vec![encode_special2_type(rs, 0, rd, 0, 0x21)])
         }
         "syscall" => Ok(vec![0x0000_000c]),
+        "break" => {
+            let code = match statement.operands.as_slice() {
+                [] => 0_u32,
+                [token] => {
+                    let value = parse_token_i32(token, symbols)
+                        .ok_or_else(|| "break code could not be resolved".to_string())?;
+                    if !(0..=(1 << 20) - 1).contains(&value) {
+                        return Err("break code out of 20-bit range".to_string());
+                    }
+                    value as u32
+                }
+                _ => return Err("break expects zero or one operand".to_string()),
+            };
+            Ok(vec![(code << 6) | 0x0000_000d])
+        }
         "nop" => Ok(vec![0x0000_0000]),
         "beq" => {
             let (rs, rt, imm) = parse_branch_operands(&statement.operands, address, symbols)?;
@@ -1169,6 +1280,12 @@ fn encode_basic_statement(
             ensure_unsigned_16(hint as i32, "pref hint out of range")?;
             ensure_signed_16(imm, "pref offset out of 16-bit signed range")?;
             Ok(vec![encode_i_type(0x33, base, hint, imm)])
+        }
+        "cache" => {
+            let (op, base, imm) = parse_pref_operands(&statement.operands, symbols)?;
+            ensure_unsigned_16(op as i32, "cache op out of range")?;
+            ensure_signed_16(imm, "cache offset out of 16-bit signed range")?;
+            Ok(vec![encode_i_type(0x2f, base, op, imm)])
         }
         "lw" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
@@ -1960,6 +2077,38 @@ mod tests {
     }
 
     #[test]
+    fn allows_inline_word_data_in_text_segments() {
+        let report = Assembler::default().assemble_source(program(&[
+            ".text",
+            ".word 0x12345678",
+            "target: nop",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 1);
+        assert_eq!(report.encoded_statements[0].address, DEFAULT_TEXT_BASE + 4);
+    }
+
+    #[test]
+    fn applies_balign_and_encodes_cache() {
+        let report = Assembler::default().assemble_source(program(&[
+            ".text",
+            "nop",
+            ".balign 16",
+            "cache 1, 4($sp)",
+            ".balignl 8",
+            "target: nop",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 3);
+        assert_eq!(report.encoded_statements[0].address, DEFAULT_TEXT_BASE);
+        assert_eq!(report.encoded_statements[1].address, DEFAULT_TEXT_BASE + 16);
+        assert_eq!(report.encoded_statements[1].words, vec![0xBFA1_0004]);
+        assert_eq!(report.encoded_statements[2].address, DEFAULT_TEXT_BASE + 24);
+    }
+
+    #[test]
     fn allows_two_operand_immediate_shorthand() {
         let report = Assembler::default().assemble_source(program(&[
             "addiu t0, 1",
@@ -1972,6 +2121,34 @@ mod tests {
         assert_eq!(report.encoded_statements[0].words, vec![0x2508_0001]);
         assert_eq!(report.encoded_statements[1].words, vec![0x3529_0007]);
         assert_eq!(report.encoded_statements[2].words, vec![0x2d4a_ffff]);
+    }
+
+    #[test]
+    fn encodes_break_instruction() {
+        let report = Assembler::default().assemble_source(program(&[
+            "break",
+            "break 7",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 2);
+        assert_eq!(report.encoded_statements[0].words, vec![0x0000_000d]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x0000_01cd]);
+    }
+
+    #[test]
+    fn expands_broff_templates_without_dbnop() {
+        let assembler = Assembler::with_pseudo_ops(pseudo_table(&[
+            "div $t1,$t2,$t3\tbne RG3, $0, BROFF12\tDBNOP\tbreak\tdiv RG2, RG3\tmflo RG1\t# div pseudo",
+        ]));
+
+        let report = assembler.assemble_source(program(&[
+            "div $s0, $s1, $s2",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 4);
+        assert_eq!(report.encoded_statements[0].words, vec![0x1640_0001, 0x0000_000d, 0x0232_001a, 0x0000_8012]);
     }
 
     #[test]

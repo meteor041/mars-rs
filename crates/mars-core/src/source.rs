@@ -47,12 +47,25 @@ impl SourceProgram {
         let mut lines = root.lines.clone();
         let mut shared_prelude = Vec::new();
         let mut seen_prelude = BTreeSet::new();
+        let mut seen_expanded_headers = BTreeSet::new();
         let mut member_bodies = Vec::new();
+        let root_has_inst_error = root
+            .lines
+            .iter()
+            .any(|line| line.text.trim_start().starts_with("inst_error:"));
 
         for sibling in siblings {
             let member = Self::read(&sibling)?;
             let (preamble, body) = split_project_member(&member.lines);
             for line in preamble {
+                if root_has_inst_error {
+                    if let Some((header_key, expanded)) = expand_project_header_without_inst_error(line)? {
+                        if seen_expanded_headers.insert(header_key) {
+                            shared_prelude.extend(expanded);
+                        }
+                        continue;
+                    }
+                }
                 let key = line.text.trim().to_string();
                 if key.is_empty() || seen_prelude.insert(key) {
                     shared_prelude.push(line.clone());
@@ -168,11 +181,81 @@ fn split_project_member(lines: &[SourceLine]) -> (&[SourceLine], &[SourceLine]) 
     lines.split_at(split)
 }
 
+fn expand_project_header_without_inst_error(line: &SourceLine) -> MarsResult<Option<(String, Vec<SourceLine>)>> {
+    let Some(include_name) = parse_project_include_name(&line.text) else {
+        return Ok(None);
+    };
+    if !matches!(include_name.as_str(), "inst_test.h" | "head.h") {
+        return Ok(None);
+    }
+
+    let Some(include_path) = resolve_project_include_path(&line.file, &include_name) else {
+        return Ok(None);
+    };
+    let program = SourceProgram::read(&include_path)?;
+    Ok(Some((
+        include_path.to_string_lossy().to_string(),
+        strip_inst_error_block(&program.lines),
+    )))
+}
+
 fn member_uses_shared_inst_error(preamble: &[SourceLine]) -> bool {
     preamble.iter().any(|line| {
         let trimmed = line.text.trim();
         trimmed.contains("inst_test.h") || trimmed.contains("head.h")
     })
+}
+
+fn parse_project_include_name(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix("#include")?.trim();
+    if let Some(inner) = rest.strip_prefix('<').and_then(|value| value.split('>').next()) {
+        return Some(inner.to_string());
+    }
+    if let Some(inner) = rest.strip_prefix('"').and_then(|value| value.split('"').next()) {
+        return Some(inner.to_string());
+    }
+    None
+}
+
+fn resolve_project_include_path(current_file: &Path, include_name: &str) -> Option<PathBuf> {
+    let current_dir = current_file.parent()?;
+    let candidates = [
+        current_dir.join(include_name),
+        current_dir.join("include").join(include_name),
+        current_dir.parent()?.join("include").join(include_name),
+    ];
+    candidates.into_iter().find(|candidate| candidate.exists())
+}
+
+fn strip_inst_error_block(lines: &[SourceLine]) -> Vec<SourceLine> {
+    let mut stripped = Vec::new();
+    let mut skipping = false;
+    let mut skipped = false;
+
+    for line in lines {
+        let trimmed = line.text.trim();
+        if !skipped && trimmed == "inst_error:" {
+            skipping = true;
+            skipped = true;
+            continue;
+        }
+
+        if skipping {
+            if trimmed.starts_with("#define")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with("//")
+            {
+                skipping = false;
+            } else {
+                continue;
+            }
+        }
+
+        stripped.push(line.clone());
+    }
+
+    stripped
 }
 
 fn sanitize_identifier_fragment(text: &str) -> String {
@@ -275,5 +358,30 @@ mod tests {
         assert!(texts.contains(&"#define inst_error __project_n1_worker_inst_error"));
         assert!(texts.contains(&"__project_n2_helper_inst_error:"));
         assert!(texts.contains(&"#define inst_error __project_n2_helper_inst_error"));
+    }
+
+    #[test]
+    fn strips_shared_inst_error_block_when_root_defines_it() {
+        let root = temp_test_dir("project-root-inst-error");
+        let include_dir = root.join("include");
+        fs::create_dir_all(&include_dir).unwrap();
+        let start = root.join("start.S");
+        let worker = root.join("n1_worker.S");
+        let header = include_dir.join("inst_test.h");
+
+        fs::write(&header, "inst_error:\n  nop\n/* keep */\n#define TEST_OK nop\n").unwrap();
+        fs::write(&start, "inst_error:\n  nop\njal worker\nnop\n").unwrap();
+        fs::write(&worker, "#include <inst_test.h>\nworker:\n TEST_OK\n").unwrap();
+
+        let program = SourceProgram::read_entry(&start).unwrap();
+        let texts = program
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(texts.iter().filter(|text| **text == "inst_error:").count(), 1);
+        assert!(texts.contains(&"/* keep */"));
+        assert!(texts.contains(&"#define TEST_OK nop"));
     }
 }

@@ -1,153 +1,153 @@
 ﻿{
-    "GeneratedAt":  "2026-04-19 23:42:56",
+    "GeneratedAt":  "2026-04-20 00:59:22",
     "TimeoutSeconds":  30,
-    "CliPath":  "D:\\Documents\\code\\mars_rust\\target-scan\\debug\\mars-cli.exe",
+    "CliPath":  "D:\\Documents\\code\\mars_rust\\target-scan3\\debug\\mars-cli.exe",
     "Root":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest",
     "Total":  147,
-    "Ok":  83,
-    "Diagnostics":  63,
-    "Timeout":  1,
+    "Ok":  120,
+    "Diagnostics":  25,
+    "Timeout":  2,
     "ProcessError":  0,
     "InvalidJson":  0,
     "Slowest":  [
                     {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\extest\\src\\n1_syscall_ex.S",
+                        "Suite":  "extest",
+                        "Status":  "timeout",
+                        "ElapsedMs":  31580,
+                        "DiagnosticsCount":  0
+                    },
+                    {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\start.S",
                         "Suite":  "insttest",
                         "Status":  "timeout",
-                        "ElapsedMs":  30117,
+                        "ElapsedMs":  30098,
                         "DiagnosticsCount":  0
                     },
                     {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\fputest\\src\\start.S",
                         "Suite":  "fputest",
                         "Status":  "diagnostics",
-                        "ElapsedMs":  11047,
-                        "DiagnosticsCount":  3981
+                        "ElapsedMs":  9814,
+                        "DiagnosticsCount":  3980
                     },
                     {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\extest\\src\\start.S",
                         "Suite":  "extest",
-                        "Status":  "diagnostics",
-                        "ElapsedMs":  7596,
-                        "DiagnosticsCount":  108
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n28_nor.S",
-                        "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  5076,
+                        "ElapsedMs":  7548,
                         "DiagnosticsCount":  0
                     },
                     {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n5_bne.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  4035,
+                        "ElapsedMs":  3854,
                         "DiagnosticsCount":  0
                     },
                     {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n42_bgezal.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3785,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n38_bgtz.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3752,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n39_blez.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3703,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n41_bltzal.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3696,
+                        "ElapsedMs":  3618,
                         "DiagnosticsCount":  0
                     },
                     {
                         "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n37_bgez.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3639,
+                        "ElapsedMs":  3476,
                         "DiagnosticsCount":  0
                     },
                     {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n43_jalr.S",
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n39_blez.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3423,
+                        "ElapsedMs":  3466,
                         "DiagnosticsCount":  0
                     },
                     {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n26_and.S",
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n38_bgtz.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3403,
+                        "ElapsedMs":  3422,
                         "DiagnosticsCount":  0
                     },
                     {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n32_sllv.S",
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n41_bltzal.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3395,
+                        "ElapsedMs":  3357,
                         "DiagnosticsCount":  0
                     },
                     {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n25_sltu.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3388,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n24_subu.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3369,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n30_xor.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3365,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n36_srlv.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3351,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n2_addu.S",
-                        "Suite":  "insttest",
-                        "Status":  "ok",
-                        "ElapsedMs":  3280,
-                        "DiagnosticsCount":  0
-                    },
-                    {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n8_slt.S",
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n34_srav.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
                         "ElapsedMs":  3268,
                         "DiagnosticsCount":  0
                     },
                     {
-                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n15_jr.S",
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n32_sllv.S",
                         "Suite":  "insttest",
                         "Status":  "ok",
-                        "ElapsedMs":  3236,
+                        "ElapsedMs":  3246,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n24_subu.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3237,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n43_jalr.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3216,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n36_srlv.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3212,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n28_nor.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3206,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n25_sltu.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3176,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n26_and.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3164,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n14_jal.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3163,
+                        "DiagnosticsCount":  0
+                    },
+                    {
+                        "File":  "D:\\Documents\\code\\mars_rust\\examples\\mipstest\\insttest\\src\\n8_slt.S",
+                        "Suite":  "insttest",
+                        "Status":  "ok",
+                        "ElapsedMs":  3145,
                         "DiagnosticsCount":  0
                     }
                 ],
@@ -155,13 +155,13 @@
                     {
                         "Suite":  "extest",
                         "Total":  32,
-                        "Ok":  4,
-                        "Diagnostics":  28,
-                        "Timeout":  0,
+                        "Ok":  31,
+                        "Diagnostics":  0,
+                        "Timeout":  1,
                         "ProcessError":  0,
                         "InvalidJson":  0,
-                        "AvgElapsedMs":  659,
-                        "MaxElapsedMs":  7596
+                        "AvgElapsedMs":  1628,
+                        "MaxElapsedMs":  31580
                     },
                     {
                         "Suite":  "fputest",
@@ -171,19 +171,19 @@
                         "Timeout":  0,
                         "ProcessError":  0,
                         "InvalidJson":  0,
-                        "AvgElapsedMs":  1205,
-                        "MaxElapsedMs":  11047
+                        "AvgElapsedMs":  1236,
+                        "MaxElapsedMs":  9814
                     },
                     {
                         "Suite":  "insttest",
                         "Total":  82,
-                        "Ok":  71,
-                        "Diagnostics":  10,
+                        "Ok":  81,
+                        "Diagnostics":  0,
                         "Timeout":  1,
                         "ProcessError":  0,
                         "InvalidJson":  0,
-                        "AvgElapsedMs":  2383,
-                        "MaxElapsedMs":  30117
+                        "AvgElapsedMs":  2271,
+                        "MaxElapsedMs":  30098
                     },
                     {
                         "Suite":  "intrtest",
@@ -193,8 +193,8 @@
                         "Timeout":  0,
                         "ProcessError":  0,
                         "InvalidJson":  0,
-                        "AvgElapsedMs":  99,
-                        "MaxElapsedMs":  99
+                        "AvgElapsedMs":  106,
+                        "MaxElapsedMs":  106
                     },
                     {
                         "Suite":  "tlbtest",
@@ -204,8 +204,8 @@
                         "Timeout":  0,
                         "ProcessError":  0,
                         "InvalidJson":  0,
-                        "AvgElapsedMs":  408,
-                        "MaxElapsedMs":  1414
+                        "AvgElapsedMs":  419,
+                        "MaxElapsedMs":  1461
                     }
                 ],
     "TopErrors":  [
@@ -214,51 +214,19 @@
                           "Count":  1461
                       },
                       {
-                          "Message":  "Invalid language element: \u0026",
-                          "Count":  1440
-                      },
-                      {
                           "Message":  "Invalid language element: \u003e\u003e",
                           "Count":  1440
                       },
                       {
-                          "Message":  "branch target could not be resolved",
-                          "Count":  418
+                          "Message":  "Invalid language element: \u0026",
+                          "Count":  1440
                       },
                       {
                           "Message":  "memory operand must look like rt, offset(base)",
                           "Count":  132
                       },
                       {
-                          "Message":  "Invalid language element: 0x43dae2d159cc9ec9",
-                          "Count":  64
-                      },
-                      {
                           "Message":  "Invalid language element: 0x43dff7308cc6fbf6",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43b09cf92e0ded72",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43d457c01f16f419",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43c758a0f920db8f",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43d90f261a598cd2",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43c5744a25312aac",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43b190cde766ef44",
                           "Count":  64
                       },
                       {
@@ -266,11 +234,47 @@
                           "Count":  64
                       },
                       {
+                          "Message":  "Invalid language element: 0x43b09cf92e0ded72",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43dae2d159cc9ec9",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43ce8dac5d283f6c",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43d90f261a598cd2",
+                          "Count":  64
+                      },
+                      {
                           "Message":  "Invalid language element: 0x43d39abed9897917",
                           "Count":  64
                       },
                       {
+                          "Message":  "Invalid language element: 0x43c758a0f920db8f",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43d457c01f16f419",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43b190cde766ef44",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43c5744a25312aac",
+                          "Count":  64
+                      },
+                      {
                           "Message":  "Invalid language element: 0x4380b118d8f8b74f",
+                          "Count":  64
+                      },
+                      {
+                          "Message":  "Invalid language element: 0x43de78aa78dd5178",
                           "Count":  64
                       },
                       {
@@ -282,7 +286,7 @@
                           "Count":  64
                       },
                       {
-                          "Message":  "Invalid language element: 0x43de78aa78dd5178",
+                          "Message":  "Invalid language element: 0x43b22008544db128",
                           "Count":  64
                       },
                       {
@@ -294,20 +298,16 @@
                           "Count":  64
                       },
                       {
-                          "Message":  "Invalid language element: 0x43d466d40350c6f6",
-                          "Count":  64
-                      },
-                      {
-                          "Message":  "Invalid language element: 0x43ce8dac5d283f6c",
-                          "Count":  64
-                      },
-                      {
                           "Message":  "Invalid language element: 0x43dd2c3714465257",
                           "Count":  64
                       },
                       {
-                          "Message":  "Invalid language element: 0x43b22008544db128",
+                          "Message":  "Invalid language element: 0x43d466d40350c6f6",
                           "Count":  64
+                      },
+                      {
+                          "Message":  "instruction sqrt.s is not implemented yet",
+                          "Count":  40
                       }
                   ]
 }

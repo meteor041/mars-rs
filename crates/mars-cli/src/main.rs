@@ -5,6 +5,7 @@ use clap::{Args, Parser, Subcommand};
 use mars_core::{DoctorReport, MarsApp};
 use mars_protocol::{AssembleRequest, DebugStartRequest, RunRequest};
 use miette::IntoDiagnostic;
+use serde_json::json;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -34,6 +35,9 @@ enum Commands {
 #[derive(Debug, Args)]
 struct FileCommand {
     input: PathBuf,
+
+    #[arg(long)]
+    summary_only: bool,
 }
 
 #[derive(Debug, Args)]
@@ -73,13 +77,31 @@ fn main() -> miette::Result<()> {
                 print_doctor_report(&report);
             }
         }
-        Commands::Assemble(FileCommand { input }) => {
+        Commands::Assemble(FileCommand {
+            input,
+            summary_only,
+        }) => {
             let response = app.assemble(AssembleRequest { input })?;
             if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&response).into_diagnostic()?
-                );
+                if summary_only {
+                    let summary = json!({
+                        "source_lines": response.source_lines,
+                        "token_lines": response.token_lines,
+                        "token_count": response.token_count,
+                        "parsed_statements": response.parsed_statements,
+                        "binary_statements": response.binary_statements,
+                        "diagnostics": response.diagnostics,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&summary).into_diagnostic()?
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&response).into_diagnostic()?
+                    );
+                }
             } else {
                 println!("source lines: {}", response.source_lines);
                 println!("token lines: {}", response.token_lines);
@@ -105,7 +127,7 @@ fn main() -> miette::Result<()> {
             }
         }
         Commands::Debug(DebugCommand {
-            command: DebugSubcommand::Start(FileCommand { input }),
+            command: DebugSubcommand::Start(FileCommand { input, .. }),
         }) => {
             let response = app.debug_start(DebugStartRequest {
                 input,

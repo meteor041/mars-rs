@@ -26,7 +26,7 @@ function Invoke-Assemble {
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process `
         -FilePath $CliPath `
-        -ArgumentList @("--json", "assemble", $File.FullName) `
+        -ArgumentList @("--json", "assemble", "--summary-only", $File.FullName) `
         -NoNewWindow `
         -PassThru `
         -RedirectStandardOutput $stdout `
