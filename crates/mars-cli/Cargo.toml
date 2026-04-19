@@ -1,0 +1,13 @@
+[package]
+name = "mars-cli"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+clap.workspace = true
+mars-core = { path = "../mars-core" }
+mars-protocol = { path = "../mars-protocol" }
+miette.workspace = true
+serde_json.workspace = true
+

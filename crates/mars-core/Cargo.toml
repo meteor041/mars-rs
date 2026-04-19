@@ -1,0 +1,12 @@
+[package]
+name = "mars-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+mars-protocol = { path = "../mars-protocol" }
+miette.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
