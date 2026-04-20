@@ -21,16 +21,13 @@ function Invoke-Assemble {
         [int]$TimeoutSeconds
     )
 
-    $stdout = [System.IO.Path]::GetTempFileName()
-    $stderr = [System.IO.Path]::GetTempFileName()
+    $jsonPath = Join-Path $script:tempDir ("scan-" + [guid]::NewGuid().ToString("N") + ".json")
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process `
         -FilePath $CliPath `
-        -ArgumentList @("--json", "assemble", "--summary-only", $File.FullName) `
+        -ArgumentList @("--json", "--json-output", $jsonPath, "assemble", "--summary-only", $File.FullName) `
         -NoNewWindow `
-        -PassThru `
-        -RedirectStandardOutput $stdout `
-        -RedirectStandardError $stderr
+        -PassThru
 
     $timedOut = -not ($process.WaitForExit($TimeoutSeconds * 1000))
     if ($timedOut) {
@@ -48,9 +45,8 @@ function Invoke-Assemble {
         $exitCode = $process.ExitCode
     }
 
-    $stdoutText = if (Test-Path $stdout) { [string](Get-Content -Raw $stdout) } else { "" }
-    $stderrText = if (Test-Path $stderr) { [string](Get-Content -Raw $stderr) } else { "" }
-    Remove-Item $stdout, $stderr -ErrorAction SilentlyContinue
+    $stdoutText = if (Test-Path $jsonPath) { [string](Get-Content -Raw $jsonPath) } else { "" }
+    Remove-Item $jsonPath -ErrorAction SilentlyContinue
 
     $status = "ok"
     $diagnosticsCount = 0
@@ -63,7 +59,7 @@ function Invoke-Assemble {
         $note = "Timed out after $TimeoutSeconds seconds"
     } elseif ($null -ne $exitCode -and $exitCode -ne 0) {
         $status = "process_error"
-        $note = if ($null -eq $stderrText) { "" } else { $stderrText.Trim() }
+        $note = "CLI exited with code $exitCode"
     } else {
         try {
             $report = $stdoutText | ConvertFrom-Json
@@ -104,6 +100,15 @@ if ($summaryDir) {
 if ($detailsDir) {
     New-Item -ItemType Directory -Force -Path $detailsDir | Out-Null
 }
+$tempRoot = if ($detailsDir) {
+    $detailsDir
+} elseif ($summaryDir) {
+    $summaryDir
+} else {
+    $PSScriptRoot
+}
+$tempDir = Join-Path $tempRoot ".scan-tmp"
+New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 
 $files = Get-ChildItem $Root -Recurse -Filter *.S | Sort-Object FullName
 $results = New-Object System.Collections.Generic.List[object]

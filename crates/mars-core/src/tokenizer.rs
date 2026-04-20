@@ -165,7 +165,7 @@ impl Tokenizer {
                         );
                     }
                 }
-                ':' | '(' | ')' => {
+                ':' | '(' | ')' | '*' | '&' | '|' => {
                     if !buffer.is_empty() {
                         push_candidate(
                             &mut tokens,
@@ -182,6 +182,36 @@ impl Tokenizer {
                         index as u32 + 1,
                         ch.to_string(),
                     );
+                }
+                '<' | '>' => {
+                    if !buffer.is_empty() {
+                        push_candidate(
+                            &mut tokens,
+                            diagnostics,
+                            line,
+                            buffer_column,
+                            std::mem::take(&mut buffer),
+                        );
+                    }
+                    let next = chars.get(index + 1).copied();
+                    if next == Some(ch) {
+                        push_candidate(
+                            &mut tokens,
+                            diagnostics,
+                            line,
+                            index as u32 + 1,
+                            format!("{ch}{ch}"),
+                        );
+                        index += 1;
+                    } else {
+                        push_candidate(
+                            &mut tokens,
+                            diagnostics,
+                            line,
+                            index as u32 + 1,
+                            ch.to_string(),
+                        );
+                    }
                 }
                 '"' => {
                     if !buffer.is_empty() {
@@ -625,12 +655,26 @@ impl Tokenizer {
 
 fn sanitize_cpp_lines(source_lines: &[SourceLine]) -> Vec<SourceLine> {
     let mut in_block_comment = false;
+    let mut in_line_comment_continuation = false;
     source_lines
         .iter()
-        .map(|line| SourceLine {
-            file: line.file.clone(),
-            line_number: line.line_number,
-            text: strip_c_comments(&line.text, &mut in_block_comment),
+        .map(|line| {
+            let trimmed_start = line.text.trim_start();
+            let trimmed_end = line.text.trim_end();
+            let line_is_line_comment = trimmed_start.starts_with("//");
+            let text = if in_line_comment_continuation {
+                String::new()
+            } else {
+                strip_c_comments(&line.text, &mut in_block_comment)
+            };
+            in_line_comment_continuation =
+                trimmed_end.ends_with('\\') && (in_line_comment_continuation || line_is_line_comment);
+
+            SourceLine {
+                file: line.file.clone(),
+                line_number: line.line_number,
+                text,
+            }
         })
         .collect()
 }
@@ -701,8 +745,18 @@ fn classify_candidate(candidate: String) -> (TokenKind, String) {
             ':' => return (TokenKind::Colon, candidate),
             '+' => return (TokenKind::Plus, candidate),
             '-' => return (TokenKind::Minus, candidate),
+            '*' => return (TokenKind::Star, candidate),
+            '&' => return (TokenKind::Ampersand, candidate),
+            '|' => return (TokenKind::Pipe, candidate),
             _ => {}
         }
+    }
+
+    if candidate == "<<" {
+        return (TokenKind::ShiftLeft, candidate);
+    }
+    if candidate == ">>" {
+        return (TokenKind::ShiftRight, candidate);
     }
 
     if is_macro_parameter(&candidate) {
@@ -760,6 +814,11 @@ fn classify_register(candidate: &str) -> Option<TokenKind> {
 }
 
 fn classify_integer(candidate: &str) -> Option<TokenKind> {
+    let wide = parse_mips_i128(candidate)?;
+    if !(-2_147_483_648_i128..=4_294_967_295_i128).contains(&wide) {
+        return Some(TokenKind::Integer64);
+    }
+
     let value = parse_mips_i32(candidate)?;
     if (0..=31).contains(&value) {
         return Some(TokenKind::Integer5);
@@ -823,6 +882,47 @@ fn parse_mips_i32(candidate: &str) -> Option<i32> {
         if (-2_147_483_648_i128..=2_147_483_647_i128).contains(&signed) {
             return Some(signed as i32);
         }
+    }
+
+    None
+}
+
+fn parse_mips_i128(candidate: &str) -> Option<i128> {
+    if candidate.is_empty() {
+        return None;
+    }
+
+    let (sign, magnitude) = if let Some(rest) = candidate.strip_prefix('-') {
+        (-1_i128, rest)
+    } else if let Some(rest) = candidate.strip_prefix('+') {
+        (1_i128, rest)
+    } else {
+        (1_i128, candidate)
+    };
+
+    if magnitude.is_empty() {
+        return None;
+    }
+
+    if let Some(hex) = magnitude
+        .strip_prefix("0x")
+        .or_else(|| magnitude.strip_prefix("0X"))
+    {
+        let value = i128::from_str_radix(hex, 16).ok()?;
+        return Some(sign * value);
+    }
+
+    if magnitude.len() > 1
+        && magnitude.starts_with('0')
+        && magnitude.chars().all(|ch| matches!(ch, '0'..='7'))
+    {
+        let value = i128::from_str_radix(magnitude, 8).ok()?;
+        return Some(sign * value);
+    }
+
+    if magnitude.chars().all(|ch| ch.is_ascii_digit()) {
+        let value = magnitude.parse::<i128>().ok()?;
+        return Some(sign * value);
     }
 
     None
@@ -1012,7 +1112,7 @@ fn resolve_include_path(current_file: &Path, quoted: &str) -> Option<PathBuf> {
 }
 
 fn parse_cpp_include(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("#include")?.trim();
+    let rest = line.trim_start().strip_prefix("#include")?.trim();
     if let Some(inner) = rest.strip_prefix('"').and_then(|value| value.split('"').next()) {
         return Some(inner.to_string());
     }
@@ -1053,7 +1153,7 @@ fn collect_cpp_directive(source_lines: &[SourceLine], start: usize) -> (String, 
 }
 
 fn parse_cpp_define(line: &str) -> Option<(String, CppMacro)> {
-    let rest = line.strip_prefix("#define")?.trim();
+    let rest = line.trim_start().strip_prefix("#define")?.trim();
     if rest.is_empty() {
         return None;
     }

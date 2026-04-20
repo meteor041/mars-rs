@@ -9,5 +9,5 @@ clap.workspace = true
 mars-core = { path = "../mars-core" }
 mars-protocol = { path = "../mars-protocol" }
 miette.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-

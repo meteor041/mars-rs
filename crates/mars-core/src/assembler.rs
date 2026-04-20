@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use mars_protocol::{
-    DiagnosticSeverity, DiagnosticSummary, EncodedStatementSummary, StatementKind, StatementSummary,
+    DiagnosticSeverity, DiagnosticSummary, EncodedStatementSummary, SourceLocation, StatementKind,
+    StatementSummary,
 };
 
 use crate::error::MarsResult;
@@ -11,10 +12,10 @@ use crate::source::{SourceLine, SourceProgram};
 use crate::token::{Token, TokenKind, TokenLine};
 use crate::tokenizer::Tokenizer;
 
-const DEFAULT_TEXT_BASE: u32 = 0x0040_0000;
-const DEFAULT_DATA_BASE: u32 = 0x1001_0000;
-const DEFAULT_KERNEL_TEXT_BASE: u32 = 0x8000_0000;
-const DEFAULT_KERNEL_DATA_BASE: u32 = 0x9000_0000;
+pub(crate) const DEFAULT_TEXT_BASE: u32 = 0x0040_0000;
+pub(crate) const DEFAULT_DATA_BASE: u32 = 0x1001_0000;
+pub(crate) const DEFAULT_KERNEL_TEXT_BASE: u32 = 0x8000_0000;
+pub(crate) const DEFAULT_KERNEL_DATA_BASE: u32 = 0x9000_0000;
 
 #[derive(Debug, Clone, Default)]
 pub struct Assembler {
@@ -26,6 +27,21 @@ pub struct Assembler {
 struct CompiledPseudoOp {
     spec: PseudoOpSpec,
     syntax_tokens: Vec<Token>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LoadableProgram {
+    pub report: AssemblyReport,
+    pub image: ProgramImage,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProgramImage {
+    pub entry_pc: Option<u32>,
+    pub bytes: BTreeMap<u32, u8>,
+    pub symbols: BTreeMap<String, u32>,
+    pub source_line_addresses: BTreeMap<(PathBuf, u32), u32>,
+    pub address_locations: BTreeMap<u32, SourceLocation>,
 }
 
 impl Assembler {
@@ -40,10 +56,22 @@ impl Assembler {
 
     pub fn assemble_path(&self, path: impl AsRef<Path>) -> MarsResult<AssemblyReport> {
         let source = SourceProgram::read_entry(path)?;
-        Ok(self.assemble_source(source))
+        Ok(self.assemble_loadable_source(source).report)
     }
 
     pub fn assemble_source(&self, source: SourceProgram) -> AssemblyReport {
+        self.assemble_loadable_source(source).report
+    }
+
+    pub(crate) fn assemble_loadable_path(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> MarsResult<LoadableProgram> {
+        let source = SourceProgram::read_entry(path)?;
+        Ok(self.assemble_loadable_source(source))
+    }
+
+    pub(crate) fn assemble_loadable_source(&self, source: SourceProgram) -> LoadableProgram {
         let tokenized = self.tokenizer.tokenize_program(&source);
         let mut statements = tokenized
             .lines
@@ -54,8 +82,9 @@ impl Assembler {
         let mut diagnostics = tokenized.diagnostics.clone();
         let symbols = self.first_pass(&mut statements, &mut diagnostics);
         let encoded_statements = self.second_pass(&statements, &symbols, &mut diagnostics);
+        let image = build_program_image(&statements, &symbols, &encoded_statements, &mut diagnostics);
 
-        AssemblyReport {
+        let report = AssemblyReport {
             source_lines: source.len(),
             token_lines: tokenized.lines.len(),
             token_count: tokenized.token_count(),
@@ -65,7 +94,9 @@ impl Assembler {
                 .collect(),
             diagnostics,
             encoded_statements,
-        }
+        };
+
+        LoadableProgram { report, image }
     }
 
     fn first_pass(
@@ -261,6 +292,162 @@ impl Assembler {
         };
         let mut diagnostics = Vec::new();
         self.tokenizer.tokenize_line(&line, &mut diagnostics)
+    }
+}
+
+fn build_program_image(
+    statements: &[ParsedStatement],
+    symbols: &BTreeMap<String, u32>,
+    encoded_statements: &[EncodedStatementSummary],
+    diagnostics: &mut Vec<DiagnosticSummary>,
+) -> ProgramImage {
+    let mut image = ProgramImage {
+        entry_pc: encoded_statements.first().map(|statement| statement.address),
+        bytes: BTreeMap::new(),
+        symbols: symbols.clone(),
+        source_line_addresses: BTreeMap::new(),
+        address_locations: BTreeMap::new(),
+    };
+
+    for statement in encoded_statements {
+        image
+            .source_line_addresses
+            .entry((statement.file.clone(), statement.line))
+            .or_insert(statement.address);
+        for (index, word) in statement.words.iter().enumerate() {
+            let address = statement.address.wrapping_add(index as u32 * 4);
+            image.address_locations.insert(
+                address,
+                SourceLocation {
+                    file: statement.file.clone(),
+                    line: statement.line,
+                    address,
+                },
+            );
+            write_bytes(&mut image.bytes, address, &word.to_le_bytes());
+        }
+    }
+
+    for statement in statements {
+        let Some(address) = statement.address else {
+            continue;
+        };
+        let Some(head) = statement.head.as_deref() else {
+            continue;
+        };
+        let bytes = match materialize_directive_bytes(statement, symbols, diagnostics) {
+            Some(bytes) => bytes,
+            None => continue,
+        };
+        if matches!(head, ".word" | ".half" | ".byte" | ".space" | ".ascii" | ".asciiz") {
+            write_bytes(&mut image.bytes, address, &bytes);
+        }
+    }
+
+    image
+}
+
+fn materialize_directive_bytes(
+    statement: &ParsedStatement,
+    symbols: &BTreeMap<String, u32>,
+    diagnostics: &mut Vec<DiagnosticSummary>,
+) -> Option<Vec<u8>> {
+    let head = statement.head.as_deref()?;
+
+    match head {
+        ".word" => materialize_numeric_directive(statement, symbols, diagnostics, 4),
+        ".half" => materialize_numeric_directive(statement, symbols, diagnostics, 2),
+        ".byte" => materialize_numeric_directive(statement, symbols, diagnostics, 1),
+        ".space" => {
+            let Some(size) = statement
+                .operands
+                .first()
+                .and_then(|token| parse_token_i32(token, symbols))
+            else {
+                return None;
+            };
+            if size < 0 {
+                diagnostics.push(error_at(
+                    &statement.summary.file,
+                    statement.summary.line,
+                    ".space does not accept negative sizes".to_string(),
+                ));
+                return Some(Vec::new());
+            }
+            Some(vec![0; size as usize])
+        }
+        ".ascii" => materialize_string_directive(statement, diagnostics, false),
+        ".asciiz" => materialize_string_directive(statement, diagnostics, true),
+        _ => None,
+    }
+}
+
+fn materialize_numeric_directive(
+    statement: &ParsedStatement,
+    symbols: &BTreeMap<String, u32>,
+    diagnostics: &mut Vec<DiagnosticSummary>,
+    width: usize,
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut saw_value = false;
+
+    for token in &statement.operands {
+        if matches!(token.kind, TokenKind::LeftParen | TokenKind::RightParen) {
+            continue;
+        }
+        let Some(value) = parse_token_i32(token, symbols) else {
+            diagnostics.push(error_at(
+                &statement.summary.file,
+                statement.summary.line,
+                format!("data value {} could not be resolved", token.lexeme),
+            ));
+            return Some(bytes);
+        };
+        saw_value = true;
+        let raw = value as u32;
+        match width {
+            1 => bytes.push(raw as u8),
+            2 => bytes.extend((raw as u16).to_le_bytes()),
+            4 => bytes.extend(raw.to_le_bytes()),
+            _ => {}
+        }
+    }
+
+    if saw_value {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn materialize_string_directive(
+    statement: &ParsedStatement,
+    diagnostics: &mut Vec<DiagnosticSummary>,
+    null_terminated: bool,
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+
+    for token in &statement.operands {
+        if token.kind != TokenKind::QuotedString {
+            diagnostics.push(error_at(
+                &statement.summary.file,
+                statement.summary.line,
+                "string directive operands must be quoted strings".to_string(),
+            ));
+            return Some(bytes);
+        }
+        bytes.extend(decode_string_literal(&token.lexeme));
+        if null_terminated {
+            bytes.push(0);
+        }
+    }
+
+    Some(bytes)
+}
+
+fn write_bytes(memory: &mut BTreeMap<u32, u8>, start: u32, bytes: &[u8]) {
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        memory.insert(start.wrapping_add(offset as u32), byte);
     }
 }
 
@@ -469,7 +656,7 @@ fn first_pass_directive(
         ".align" => apply_align(statement, state, diagnostics),
         ".balign" | ".balignl" => apply_balign(statement, state, diagnostics),
         ".org" => apply_org(statement, state, diagnostics),
-        ".globl" | ".extern" | ".set" | ".eqv" | ".include" | ".abicalls" | ".ent" | ".end" | ".frame" => {}
+        ".globl" | ".global" | ".extern" | ".set" | ".eqv" | ".include" | ".abicalls" | ".ent" | ".end" | ".frame" => {}
         _ => diagnostics.push(error_at(
             &statement.summary.file,
             statement.summary.line,
@@ -1018,6 +1205,19 @@ fn encode_basic_statement(
     let address = statement.address.unwrap_or(DEFAULT_TEXT_BASE);
 
     match operator {
+        "li" => {
+            let (rt, imm) = parse_rt_imm(&statement.operands, symbols)?;
+            if imm < 0 && (-32_768..=32_767).contains(&imm) {
+                Ok(vec![encode_i_type(0x09, 0, rt, imm)])
+            } else if (0..=65_535).contains(&imm) {
+                Ok(vec![encode_i_type(0x0d, 0, rt, imm)])
+            } else {
+                Ok(vec![
+                    encode_i_type(0x0f, 0, 1, high16_unsigned(imm) as i32),
+                    encode_i_type(0x0d, 1, rt, low16_unsigned(imm) as i32),
+                ])
+            }
+        }
         "addi" => {
             let (rt, rs, imm) = parse_rt_rs_imm_allow_self(&statement.operands, symbols)?;
             ensure_signed_16(imm, "addi immediate out of 16-bit signed range")?;
@@ -1099,7 +1299,7 @@ fn encode_basic_statement(
             Ok(vec![encode_r_type(rs, rt, rd, 0, 0x2b)])
         }
         "sll" => {
-            let (rd, rt, shamt) = parse_rd_rt_shamt(&statement.operands, symbols)?;
+            let (rd, rt, shamt) = parse_rd_rt_shamt_allow_self(&statement.operands, symbols)?;
             Ok(vec![encode_r_type(0, rt, rd, shamt, 0x00)])
         }
         "sllv" => {
@@ -1107,7 +1307,7 @@ fn encode_basic_statement(
             Ok(vec![encode_r_type(rs, rt, rd, 0, 0x04)])
         }
         "srl" => {
-            let (rd, rt, shamt) = parse_rd_rt_shamt(&statement.operands, symbols)?;
+            let (rd, rt, shamt) = parse_rd_rt_shamt_allow_self(&statement.operands, symbols)?;
             Ok(vec![encode_r_type(0, rt, rd, shamt, 0x02)])
         }
         "srlv" => {
@@ -1115,7 +1315,7 @@ fn encode_basic_statement(
             Ok(vec![encode_r_type(rs, rt, rd, 0, 0x06)])
         }
         "sra" => {
-            let (rd, rt, shamt) = parse_rd_rt_shamt(&statement.operands, symbols)?;
+            let (rd, rt, shamt) = parse_rd_rt_shamt_allow_self(&statement.operands, symbols)?;
             Ok(vec![encode_r_type(0, rt, rd, shamt, 0x03)])
         }
         "srav" => {
@@ -1255,86 +1455,142 @@ fn encode_basic_statement(
             let (rt, fs) = parse_cop1_move_operands(&statement.operands, "mtc1 expects rt, fs")?;
             Ok(vec![encode_cop1_type(0x04, rt, fs)])
         }
+        "add.s" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "add.s expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x10, ft, fs, fd, 0x00)])
+        }
+        "add.d" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "add.d expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x11, ft, fs, fd, 0x00)])
+        }
+        "sub.s" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "sub.s expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x10, ft, fs, fd, 0x01)])
+        }
+        "sub.d" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "sub.d expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x11, ft, fs, fd, 0x01)])
+        }
+        "mul.s" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "mul.s expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x10, ft, fs, fd, 0x02)])
+        }
+        "mul.d" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "mul.d expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x11, ft, fs, fd, 0x02)])
+        }
+        "div.s" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "div.s expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x10, ft, fs, fd, 0x03)])
+        }
+        "div.d" => {
+            let (fd, fs, ft) = parse_cop1_binary_operands(&statement.operands, "div.d expects fd, fs, ft")?;
+            Ok(vec![encode_cop1_arith(0x11, ft, fs, fd, 0x03)])
+        }
+        "sqrt.s" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "sqrt.s expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x10, 0, fs, fd, 0x04)])
+        }
+        "sqrt.d" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "sqrt.d expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x11, 0, fs, fd, 0x04)])
+        }
+        "mov.s" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "mov.s expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x10, 0, fs, fd, 0x06)])
+        }
+        "mov.d" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "mov.d expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x11, 0, fs, fd, 0x06)])
+        }
+        "neg.s" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "neg.s expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x10, 0, fs, fd, 0x07)])
+        }
+        "neg.d" => {
+            let (fd, fs) = parse_cop1_unary_operands(&statement.operands, "neg.d expects fd, fs")?;
+            Ok(vec![encode_cop1_arith(0x11, 0, fs, fd, 0x07)])
+        }
         "lwc1" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lwc1 offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lwc1 offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x31, base, rt, imm)])
         }
         "swc1" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "swc1 offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "swc1 offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x39, base, rt, imm)])
         }
         "ldc1" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "ldc1 offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "ldc1 offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x35, base, rt, imm)])
         }
         "sdc1" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sdc1 offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "sdc1 offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x3d, base, rt, imm)])
         }
         "pref" => {
             let (hint, base, imm) = parse_pref_operands(&statement.operands, symbols)?;
             ensure_unsigned_16(hint as i32, "pref hint out of range")?;
-            ensure_signed_16(imm, "pref offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "pref offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x33, base, hint, imm)])
         }
         "cache" => {
             let (op, base, imm) = parse_pref_operands(&statement.operands, symbols)?;
             ensure_unsigned_16(op as i32, "cache op out of range")?;
-            ensure_signed_16(imm, "cache offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "cache offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x2f, base, op, imm)])
         }
         "lw" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lw offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lw offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x23, base, rt, imm)])
         }
         "sw" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sw offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "sw offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x2b, base, rt, imm)])
         }
         "lb" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lb offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lb offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x20, base, rt, imm)])
         }
         "lbu" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lbu offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lbu offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x24, base, rt, imm)])
         }
         "lh" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lh offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lh offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x21, base, rt, imm)])
         }
         "lhu" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "lhu offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "lhu offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x25, base, rt, imm)])
         }
         "sb" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sb offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "sb offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x28, base, rt, imm)])
         }
         "sh" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sh offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "sh offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x29, base, rt, imm)])
         }
         "ll" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "ll offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "ll offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x30, base, rt, imm)])
         }
         "sc" => {
             let (rt, base, imm) = parse_memory_operands(&statement.operands, symbols)?;
-            ensure_signed_16(imm, "sc offset out of 16-bit signed range")?;
+            ensure_16_field(imm, "sc offset out of 16-bit range")?;
             Ok(vec![encode_i_type(0x38, base, rt, imm)])
         }
         "bgez" => {
@@ -1379,6 +1635,8 @@ fn encode_basic_statement(
             Ok(vec![encode_special3_ext(rs, rt, msb, pos, 0x04)])
         }
         "eret" => Ok(vec![0x4200_0018]),
+        "tlbr" => Ok(vec![0x4200_0001]),
+        "tlbp" => Ok(vec![0x4200_0008]),
         "tlbwi" => Ok(vec![0x4200_0002]),
         "tlbwr" => Ok(vec![0x4200_0006]),
         _ => Err(format!("instruction {operator} is not implemented yet")),
@@ -1438,42 +1696,34 @@ fn parse_two_register_operands_dest_source(
     Ok((parse_register(&operands[0])?, parse_register(&operands[1])?))
 }
 
-fn parse_rt_rs_imm(
-    operands: &[Token],
-    symbols: &BTreeMap<String, u32>,
-) -> Result<(u8, u8, i32), String> {
-    if operands.len() != 3 {
-        return Err("expected register, register, immediate".to_string());
-    }
-
-    let rt = parse_register(&operands[0])?;
-    let rs = parse_register(&operands[1])?;
-    let imm = parse_token_i32(&operands[2], symbols)
-        .ok_or_else(|| "immediate could not be resolved".to_string())?;
-    Ok((rt, rs, imm))
-}
-
 fn parse_rt_rs_imm_allow_self(
     operands: &[Token],
     symbols: &BTreeMap<String, u32>,
 ) -> Result<(u8, u8, i32), String> {
-    match operands.len() {
-        2 => {
-            let rt = parse_register(&operands[0])?;
-            let imm = parse_token_i32(&operands[1], symbols)
+    match operands {
+        [rt, rest @ ..] if rest.len() >= 2 && is_register_token(&rest[0]) => {
+            let rt = parse_register(rt)?;
+            let rs = parse_register(&rest[0])?;
+            let imm = parse_expression_i32(&rest[1..], symbols)
+                .ok_or_else(|| "immediate could not be resolved".to_string())?;
+            Ok((rt, rs, imm))
+        }
+        [rt, imm @ ..] if !imm.is_empty() => {
+            let rt = parse_register(rt)?;
+            let imm = parse_expression_i32(imm, symbols)
                 .ok_or_else(|| "immediate could not be resolved".to_string())?;
             Ok((rt, rt, imm))
         }
-        _ => parse_rt_rs_imm(operands, symbols),
+        _ => Err("expected register, register, immediate".to_string()),
     }
 }
 
 fn parse_rt_imm(operands: &[Token], symbols: &BTreeMap<String, u32>) -> Result<(u8, i32), String> {
-    if operands.len() != 2 {
+    if operands.len() < 2 {
         return Err("expected register and immediate".to_string());
     }
     let rt = parse_register(&operands[0])?;
-    let imm = parse_token_i32(&operands[1], symbols)
+    let imm = parse_expression_i32(&operands[1..], symbols)
         .ok_or_else(|| "immediate could not be resolved".to_string())?;
     Ok((rt, imm))
 }
@@ -1483,13 +1733,13 @@ fn parse_branch_operands(
     address: u32,
     symbols: &BTreeMap<String, u32>,
 ) -> Result<(u8, u8, i32), String> {
-    if operands.len() != 3 {
+    if operands.len() < 3 {
         return Err("branch expects two registers and a label/immediate".to_string());
     }
 
     let rs = parse_register(&operands[0])?;
     let rt = parse_register(&operands[1])?;
-    let target = parse_token_i32(&operands[2], symbols)
+    let target = parse_expression_i32(&operands[2..], symbols)
         .ok_or_else(|| "branch target could not be resolved".to_string())? as i64;
     let offset = ((target - (address as i64 + 4)) >> 2) as i32;
     Ok((rs, rt, offset))
@@ -1500,12 +1750,12 @@ fn parse_single_register_branch(
     address: u32,
     symbols: &BTreeMap<String, u32>,
 ) -> Result<(u8, i32), String> {
-    if operands.len() != 2 {
+    if operands.len() < 2 {
         return Err("branch expects register and label/immediate".to_string());
     }
 
     let rs = parse_register(&operands[0])?;
-    let target = parse_token_i32(&operands[1], symbols)
+    let target = parse_expression_i32(&operands[1..], symbols)
         .ok_or_else(|| "branch target could not be resolved".to_string())? as i64;
     let offset = ((target - (address as i64 + 4)) >> 2) as i32;
     Ok((rs, offset))
@@ -1523,21 +1773,21 @@ fn parse_pref_operands(
     operands: &[Token],
     symbols: &BTreeMap<String, u32>,
 ) -> Result<(u8, u8, i32), String> {
-    if operands.len() != 5
-        || operands[2].kind != TokenKind::LeftParen
-        || operands[4].kind != TokenKind::RightParen
-    {
+    let Some(open_index) = find_base_paren_index(operands) else {
+        return Err("pref operands must look like hint, offset(base)".to_string());
+    };
+    if open_index + 3 != operands.len() || operands[open_index + 2].kind != TokenKind::RightParen {
         return Err("pref operands must look like hint, offset(base)".to_string());
     }
 
-    let hint = parse_token_i32(&operands[0], symbols)
+    let hint = parse_expression_i32(&operands[..1], symbols)
         .ok_or_else(|| "pref hint could not be resolved".to_string())?;
     if !(0..=31).contains(&hint) {
         return Err("pref hint out of range".to_string());
     }
-    let imm = parse_token_i32(&operands[1], symbols)
+    let imm = parse_expression_i32(&operands[1..open_index], symbols)
         .ok_or_else(|| "pref offset could not be resolved".to_string())?;
-    let base = parse_register(&operands[3])?;
+    let base = parse_register(&operands[open_index + 1])?;
     Ok((hint as u8, base, imm))
 }
 
@@ -1586,6 +1836,28 @@ fn parse_cop1_register(token: &Token) -> Result<u8, String> {
     }
 }
 
+fn parse_cop1_binary_operands(
+    operands: &[Token],
+    message: &str,
+) -> Result<(u8, u8, u8), String> {
+    if operands.len() != 3 {
+        return Err(message.to_string());
+    }
+    let fd = parse_cop1_register(&operands[0])?;
+    let fs = parse_cop1_register(&operands[1])?;
+    let ft = parse_cop1_register(&operands[2])?;
+    Ok((fd, fs, ft))
+}
+
+fn parse_cop1_unary_operands(operands: &[Token], message: &str) -> Result<(u8, u8), String> {
+    if operands.len() != 2 {
+        return Err(message.to_string());
+    }
+    let fd = parse_cop1_register(&operands[0])?;
+    let fs = parse_cop1_register(&operands[1])?;
+    Ok((fd, fs))
+}
+
 fn parse_ext_ins_operands(
     operands: &[Token],
     symbols: &BTreeMap<String, u32>,
@@ -1596,9 +1868,9 @@ fn parse_ext_ins_operands(
     }
     let rt = parse_register(&operands[0])?;
     let rs = parse_register(&operands[1])?;
-    let pos = parse_token_i32(&operands[2], symbols)
+    let pos = parse_expression_i32(&operands[2..3], symbols)
         .ok_or_else(|| "bit position could not be resolved".to_string())?;
-    let size = parse_token_i32(&operands[3], symbols)
+    let size = parse_expression_i32(&operands[3..4], symbols)
         .ok_or_else(|| "bit size could not be resolved".to_string())?;
     if !(0..=31).contains(&pos) || !(1..=32).contains(&size) {
         return Err("bit position/size out of range".to_string());
@@ -1616,7 +1888,7 @@ fn parse_rd_rt_shamt(
 
     let rd = parse_register(&operands[0])?;
     let rt = parse_register(&operands[1])?;
-    let shamt = parse_token_i32(&operands[2], symbols)
+    let shamt = parse_expression_i32(&operands[2..], symbols)
         .ok_or_else(|| "shift amount could not be resolved".to_string())?;
     if !(0..=31).contains(&shamt) {
         return Err("shift amount must be between 0 and 31".to_string());
@@ -1624,10 +1896,29 @@ fn parse_rd_rt_shamt(
     Ok((rd, rt, shamt as u8))
 }
 
+fn parse_rd_rt_shamt_allow_self(
+    operands: &[Token],
+    symbols: &BTreeMap<String, u32>,
+) -> Result<(u8, u8, u8), String> {
+    match operands {
+        [rd, shamt @ ..] if !shamt.is_empty() && !is_register_token(&shamt[0]) => {
+            let rd = parse_register(rd)?;
+            let shamt = parse_expression_i32(shamt, symbols)
+                .ok_or_else(|| "shift amount could not be resolved".to_string())?;
+            if !(0..=31).contains(&shamt) {
+                return Err("shift amount must be between 0 and 31".to_string());
+            }
+            Ok((rd, rd, shamt as u8))
+        }
+        _ => parse_rd_rt_shamt(operands, symbols),
+    }
+}
+
 fn parse_jump_target(operands: &[Token], symbols: &BTreeMap<String, u32>) -> Result<u32, String> {
-    let target = parse_token_i32(
+    let target = parse_expression_i32(
         operands
             .first()
+            .map(|_| operands)
             .ok_or_else(|| "jump expects a target operand".to_string())?,
         symbols,
     )
@@ -1639,18 +1930,26 @@ fn parse_memory_operands(
     operands: &[Token],
     symbols: &BTreeMap<String, u32>,
 ) -> Result<(u8, u8, i32), String> {
-    if operands.len() != 5
-        || operands[2].kind != TokenKind::LeftParen
-        || operands[4].kind != TokenKind::RightParen
-    {
+    let Some(open_index) = find_base_paren_index(operands) else {
+        return Err("memory operand must look like rt, offset(base)".to_string());
+    };
+    if open_index + 3 != operands.len() || operands[open_index + 2].kind != TokenKind::RightParen {
         return Err("memory operand must look like rt, offset(base)".to_string());
     }
 
     let rt = parse_register(&operands[0])?;
-    let offset = parse_token_i32(&operands[1], symbols)
+    let offset = parse_expression_i32(&operands[1..open_index], symbols)
         .ok_or_else(|| "memory offset could not be resolved".to_string())?;
-    let base = parse_register(&operands[3])?;
+    let base = parse_register(&operands[open_index + 1])?;
     Ok((rt, base, offset))
+}
+
+fn is_register_token(token: &Token) -> bool {
+    matches!(token.kind, TokenKind::RegisterName | TokenKind::RegisterNumber)
+}
+
+fn find_base_paren_index(operands: &[Token]) -> Option<usize> {
+    operands.iter().rposition(|token| token.kind == TokenKind::LeftParen)
 }
 
 fn parse_register(token: &Token) -> Result<u8, String> {
@@ -1672,23 +1971,138 @@ fn parse_token_i32(token: &Token, symbols: &BTreeMap<String, u32>) -> Option<i32
         TokenKind::Integer5
         | TokenKind::Integer16
         | TokenKind::Integer16U
-        | TokenKind::Integer32 => parse_mips_i32(&token.lexeme),
+        | TokenKind::Integer32
+        | TokenKind::Integer64 => parse_mips_i128(&token.lexeme).and_then(normalize_i128_to_i32),
         TokenKind::Identifier | TokenKind::Operator => symbols.get(&token.lexeme).copied().map(|value| value as i32),
         _ => None,
     }
 }
 
-fn parse_mips_i32(candidate: &str) -> Option<i32> {
+fn parse_expression_i32(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<i32> {
+    let (value, consumed) = parse_bitwise_or(tokens, symbols)?;
+    if consumed != tokens.len() {
+        return None;
+    }
+    normalize_i128_to_i32(value)
+}
+
+fn parse_bitwise_or(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let (mut value, mut consumed) = parse_bitwise_and(tokens, symbols)?;
+    while matches!(tokens.get(consumed).map(|token| token.kind), Some(TokenKind::Pipe)) {
+        let (rhs, rhs_consumed) = parse_bitwise_and(&tokens[consumed + 1..], symbols)?;
+        value |= rhs;
+        consumed += 1 + rhs_consumed;
+    }
+    Some((value, consumed))
+}
+
+fn parse_bitwise_and(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let (mut value, mut consumed) = parse_shift(tokens, symbols)?;
+    while matches!(tokens.get(consumed).map(|token| token.kind), Some(TokenKind::Ampersand)) {
+        let (rhs, rhs_consumed) = parse_shift(&tokens[consumed + 1..], symbols)?;
+        value &= rhs;
+        consumed += 1 + rhs_consumed;
+    }
+    Some((value, consumed))
+}
+
+fn parse_shift(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let (mut value, mut consumed) = parse_additive(tokens, symbols)?;
+    loop {
+        match tokens.get(consumed).map(|token| token.kind) {
+            Some(TokenKind::ShiftLeft) => {
+                let (rhs, rhs_consumed) = parse_additive(&tokens[consumed + 1..], symbols)?;
+                value <<= rhs as u32;
+                consumed += 1 + rhs_consumed;
+            }
+            Some(TokenKind::ShiftRight) => {
+                let (rhs, rhs_consumed) = parse_additive(&tokens[consumed + 1..], symbols)?;
+                value >>= rhs as u32;
+                consumed += 1 + rhs_consumed;
+            }
+            _ => break,
+        }
+    }
+    Some((value, consumed))
+}
+
+fn parse_additive(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let (mut value, mut consumed) = parse_multiplicative(tokens, symbols)?;
+    loop {
+        match tokens.get(consumed).map(|token| token.kind) {
+            Some(TokenKind::Plus) => {
+                let (rhs, rhs_consumed) = parse_multiplicative(&tokens[consumed + 1..], symbols)?;
+                value += rhs;
+                consumed += 1 + rhs_consumed;
+            }
+            Some(TokenKind::Minus) => {
+                let (rhs, rhs_consumed) = parse_multiplicative(&tokens[consumed + 1..], symbols)?;
+                value -= rhs;
+                consumed += 1 + rhs_consumed;
+            }
+            _ => break,
+        }
+    }
+    Some((value, consumed))
+}
+
+fn parse_multiplicative(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let (mut value, mut consumed) = parse_unary(tokens, symbols)?;
+    while matches!(tokens.get(consumed).map(|token| token.kind), Some(TokenKind::Star)) {
+        let (rhs, rhs_consumed) = parse_unary(&tokens[consumed + 1..], symbols)?;
+        value *= rhs;
+        consumed += 1 + rhs_consumed;
+    }
+    Some((value, consumed))
+}
+
+fn parse_unary(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    match tokens.first()?.kind {
+        TokenKind::Plus => {
+            let (value, consumed) = parse_unary(&tokens[1..], symbols)?;
+            Some((value, consumed + 1))
+        }
+        TokenKind::Minus => {
+            let (value, consumed) = parse_unary(&tokens[1..], symbols)?;
+            Some((-value, consumed + 1))
+        }
+        _ => parse_primary(tokens, symbols),
+    }
+}
+
+fn parse_primary(tokens: &[Token], symbols: &BTreeMap<String, u32>) -> Option<(i128, usize)> {
+    let token = tokens.first()?;
+    match token.kind {
+        TokenKind::LeftParen => {
+            let (value, consumed) = parse_bitwise_or(&tokens[1..], symbols)?;
+            if tokens.get(consumed + 1)?.kind != TokenKind::RightParen {
+                return None;
+            }
+            Some((value, consumed + 2))
+        }
+        TokenKind::Integer5
+        | TokenKind::Integer16
+        | TokenKind::Integer16U
+        | TokenKind::Integer32
+        | TokenKind::Integer64 => Some((parse_mips_i128(&token.lexeme)?, 1)),
+        TokenKind::Identifier | TokenKind::Operator => {
+            Some((*symbols.get(&token.lexeme)? as i128, 1))
+        }
+        _ => None,
+    }
+}
+
+fn parse_mips_i128(candidate: &str) -> Option<i128> {
     if candidate.is_empty() {
         return None;
     }
 
     let (sign, magnitude) = if let Some(rest) = candidate.strip_prefix('-') {
-        (-1_i64, rest)
+        (-1_i128, rest)
     } else if let Some(rest) = candidate.strip_prefix('+') {
-        (1_i64, rest)
+        (1_i128, rest)
     } else {
-        (1_i64, candidate)
+        (1_i128, candidate)
     };
 
     if magnitude.is_empty() {
@@ -1699,44 +2113,30 @@ fn parse_mips_i32(candidate: &str) -> Option<i32> {
         .strip_prefix("0x")
         .or_else(|| magnitude.strip_prefix("0X"))
     {
-        if hex.len() == 8 && sign == 1 {
-            let unsigned = u32::from_str_radix(hex, 16).ok()?;
-            return Some(unsigned as i32);
-        }
-        let value = i64::from_str_radix(hex, 16).ok()?;
-        return normalize_signed_value(sign * value);
+        let value = i128::from_str_radix(hex, 16).ok()?;
+        return Some(sign * value);
     }
 
     if magnitude.len() > 1
         && magnitude.starts_with('0')
         && magnitude.chars().all(|ch| matches!(ch, '0'..='7'))
     {
-        let value = i64::from_str_radix(magnitude, 8).ok()?;
-        return normalize_signed_value(sign * value);
+        let value = i128::from_str_radix(magnitude, 8).ok()?;
+        return Some(sign * value);
     }
 
     if magnitude.chars().all(|ch| ch.is_ascii_digit()) {
-        let value = magnitude.parse::<u64>().ok()?;
-        let signed = if sign < 0 {
-            -(value as i128)
-        } else {
-            value as i128
-        };
-        if sign >= 0 && value <= u32::MAX as u64 {
-            return Some(value as u32 as i32);
-        }
-        if (-2_147_483_648_i128..=2_147_483_647_i128).contains(&signed) {
-            return Some(signed as i32);
-        }
+        let value = magnitude.parse::<i128>().ok()?;
+        return Some(sign * value);
     }
 
     None
 }
 
-fn normalize_signed_value(value: i64) -> Option<i32> {
-    if (i32::MIN as i64..=i32::MAX as i64).contains(&value) {
+fn normalize_i128_to_i32(value: i128) -> Option<i32> {
+    if (i32::MIN as i128..=i32::MAX as i128).contains(&value) {
         Some(value as i32)
-    } else if (0..=u32::MAX as i64).contains(&value) {
+    } else if (0..=u32::MAX as i128).contains(&value) {
         Some(value as u32 as i32)
     } else {
         None
@@ -1830,6 +2230,15 @@ fn encode_cop0_type(rs: u8, rt: u8, rd: u8) -> u32 {
 
 fn encode_cop1_type(rs: u8, rt: u8, fs: u8) -> u32 {
     (0x11_u32 << 26) | ((rs as u32) << 21) | ((rt as u32) << 16) | ((fs as u32) << 11)
+}
+
+fn encode_cop1_arith(fmt: u8, ft: u8, fs: u8, fd: u8, funct: u8) -> u32 {
+    (0x11_u32 << 26)
+        | ((fmt as u32) << 21)
+        | ((ft as u32) << 16)
+        | ((fs as u32) << 11)
+        | ((fd as u32) << 6)
+        | funct as u32
 }
 
 fn encode_special2_type(rs: u8, rt: u8, rd: u8, shamt: u8, funct: u8) -> u32 {
@@ -2124,6 +2533,32 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_li_expression_immediates() {
+        let report = Assembler::default().assemble_source(program(&[
+            "li t0, 1<<13",
+            "li t1, (0xbfcdf<<6)|2",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 3);
+        assert_eq!(report.encoded_statements[0].words, vec![0x3408_2000]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x3c01_02ff, 0x3429_37c2]);
+    }
+
+    #[test]
+    fn allows_two_operand_shift_shorthand() {
+        let report = Assembler::default().assemble_source(program(&[
+            "srl a0, 31",
+            "sra t0, 8",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 2);
+        assert_eq!(report.encoded_statements[0].words, vec![0x0004_27c2]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x0008_4203]);
+    }
+
+    #[test]
     fn encodes_break_instruction() {
         let report = Assembler::default().assemble_source(program(&[
             "break",
@@ -2134,6 +2569,19 @@ mod tests {
         assert_eq!(report.binary_statement_count(), 2);
         assert_eq!(report.encoded_statements[0].words, vec![0x0000_000d]);
         assert_eq!(report.encoded_statements[1].words, vec![0x0000_01cd]);
+    }
+
+    #[test]
+    fn encodes_tlb_probe_and_read_instructions() {
+        let report = Assembler::default().assemble_source(program(&[
+            "tlbp",
+            "tlbr",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 2);
+        assert_eq!(report.encoded_statements[0].words, vec![0x4200_0008]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x4200_0001]);
     }
 
     #[test]
@@ -2341,7 +2789,7 @@ mod tests {
         assert!(report.diagnostics.is_empty());
         assert_eq!(report.binary_statement_count(), 10);
         assert_eq!(report.encoded_statements[0].words, vec![0x3c01_0001, 0x3422_86a0]);
-        assert_eq!(report.encoded_statements[1].words, vec![0x3c01_0001, 0x3421_86a1, 0x0101_082a, 0x1020_fffa]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x3c01_0001, 0x3421_86a1, 0x0101_082a, 0x1020_fffb]);
         assert_eq!(report.encoded_statements[2].words, vec![0x3c01_0001, 0x3421_86a0, 0x0221_8023, 0x0010_802b]);
     }
 
@@ -2524,6 +2972,25 @@ mod tests {
         assert_eq!(report.encoded_statements[1].words, vec![0x4402_0800]);
         assert_eq!(report.encoded_statements[2].words, vec![0x4489_1000]);
         assert_eq!(report.encoded_statements[3].words, vec![0x4403_1000]);
+    }
+
+    #[test]
+    fn assembles_basic_cop1_arithmetic_instructions() {
+        let report = Assembler::default().assemble_source(program(&[
+            "add.s $f4, $f0, $f2",
+            "add.d $f6, $f8, $f10",
+            "sqrt.s $f2, $f0",
+            "mov.d $f8, $f6",
+            "neg.s $f4, $f2",
+        ]));
+
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.binary_statement_count(), 5);
+        assert_eq!(report.encoded_statements[0].words, vec![0x4602_0100]);
+        assert_eq!(report.encoded_statements[1].words, vec![0x462A_4180]);
+        assert_eq!(report.encoded_statements[2].words, vec![0x4600_0084]);
+        assert_eq!(report.encoded_statements[3].words, vec![0x4620_3206]);
+        assert_eq!(report.encoded_statements[4].words, vec![0x4600_1107]);
     }
 
     #[test]

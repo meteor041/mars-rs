@@ -1,16 +1,21 @@
 use std::path::{Path, PathBuf};
 
 use mars_protocol::{
-    AssembleRequest, AssembleResponse, DebugStartRequest, DebugStartResponse, RunRequest,
-    RunResponse,
+    AssembleRequest, AssembleResponse, DebugContinueRequest, DebugPauseRequest,
+    DebugReadMemoryRequest, DebugReadMemoryResponse, DebugReadOutputRequest,
+    DebugReadOutputResponse, DebugReadRegistersRequest, DebugReadRegistersResponse,
+    DebugSetBreakpointsRequest, DebugSetBreakpointsResponse, DebugStartRequest,
+    DebugStartResponse, DebugStepRequest, DebugStopRequest, DebugStopResponse,
+    DebugWriteStdinRequest, DebugWriteStdinResponse, RunRequest, RunResponse,
 };
 use serde::Serialize;
 
 use crate::assembler::Assembler;
-use crate::error::{MarsError, MarsResult};
+use crate::error::MarsResult;
 use crate::properties::PropertyFile;
 use crate::pseudo_ops::PseudoOpTable;
 use crate::resources::{MarsResourceManifest, ResourceCheck};
+use crate::runtime;
 
 #[derive(Debug, Clone)]
 pub struct MarsApp {
@@ -65,14 +70,77 @@ impl MarsApp {
         })
     }
 
-    pub fn run(&self, _request: RunRequest) -> MarsResult<RunResponse> {
-        Err(MarsError::NotImplemented { feature: "run" })
+    pub fn run(&self, request: RunRequest) -> MarsResult<RunResponse> {
+        let input = resolve_input_path(&self.resources.workspace_root, request.input);
+        runtime::run(
+            &self.resources,
+            RunRequest {
+                input,
+                ..request
+            },
+        )
     }
 
-    pub fn debug_start(&self, _request: DebugStartRequest) -> MarsResult<DebugStartResponse> {
-        Err(MarsError::NotImplemented {
-            feature: "debug start",
-        })
+    pub fn debug_start(&self, request: DebugStartRequest) -> MarsResult<DebugStartResponse> {
+        let input = resolve_input_path(&self.resources.workspace_root, request.input);
+        runtime::debug_start(
+            &self.resources,
+            DebugStartRequest {
+                input,
+                ..request
+            },
+        )
+    }
+
+    pub fn debug_continue(&self, request: DebugContinueRequest) -> MarsResult<RunResponse> {
+        runtime::debug_continue(request)
+    }
+
+    pub fn debug_step(&self, request: DebugStepRequest) -> MarsResult<RunResponse> {
+        runtime::debug_step(request)
+    }
+
+    pub fn debug_pause(&self, request: DebugPauseRequest) -> MarsResult<RunResponse> {
+        runtime::debug_pause(request)
+    }
+
+    pub fn debug_read_registers(
+        &self,
+        request: DebugReadRegistersRequest,
+    ) -> MarsResult<DebugReadRegistersResponse> {
+        runtime::debug_read_registers(request)
+    }
+
+    pub fn debug_read_memory(
+        &self,
+        request: DebugReadMemoryRequest,
+    ) -> MarsResult<DebugReadMemoryResponse> {
+        runtime::debug_read_memory(request)
+    }
+
+    pub fn debug_set_breakpoints(
+        &self,
+        request: DebugSetBreakpointsRequest,
+    ) -> MarsResult<DebugSetBreakpointsResponse> {
+        runtime::debug_set_breakpoints(request)
+    }
+
+    pub fn debug_write_stdin(
+        &self,
+        request: DebugWriteStdinRequest,
+    ) -> MarsResult<DebugWriteStdinResponse> {
+        runtime::debug_write_stdin(request)
+    }
+
+    pub fn debug_read_output(
+        &self,
+        request: DebugReadOutputRequest,
+    ) -> MarsResult<DebugReadOutputResponse> {
+        runtime::debug_read_output(request)
+    }
+
+    pub fn debug_stop(&self, request: DebugStopRequest) -> MarsResult<DebugStopResponse> {
+        runtime::debug_stop(request)
     }
 }
 
